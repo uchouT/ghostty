@@ -278,6 +278,7 @@ comptime {
         @export(&c.sgr_attribute_tag, .{ .name = "ghostty_sgr_attribute_tag" });
         @export(&c.sgr_attribute_value, .{ .name = "ghostty_sgr_attribute_value" });
         @export(&c.formatter_terminal_new, .{ .name = "ghostty_formatter_terminal_new" });
+        @export(&c.formatter_screen_new, .{ .name = "ghostty_formatter_screen_new" });
         @export(&c.formatter_set, .{ .name = "ghostty_formatter_set" });
         @export(&c.formatter_get, .{ .name = "ghostty_formatter_get" });
         @export(&c.formatter_format, .{ .name = "ghostty_formatter_format" });

@@ -105,6 +105,12 @@ typedef uint32_t GhosttyFormatterExtras;
 /** Every extra. */
 #define GHOSTTY_FORMATTER_EXTRAS_ALL 0xFFFu
 
+/** Every extra that belongs to a screen rather than the whole terminal. */
+#define GHOSTTY_FORMATTER_EXTRAS_SCREEN                                      \
+  (GHOSTTY_FORMATTER_EXTRA_CURSOR | GHOSTTY_FORMATTER_EXTRA_STYLE |          \
+   GHOSTTY_FORMATTER_EXTRA_HYPERLINK | GHOSTTY_FORMATTER_EXTRA_PROTECTION |  \
+   GHOSTTY_FORMATTER_EXTRA_KITTY_KEYBOARD | GHOSTTY_FORMATTER_EXTRA_CHARSETS)
+
 /**
  * The extras a new formatter starts with: the palette, the cursor style
  * and the cursor hyperlink. These are the extras that affect how output
@@ -181,6 +187,8 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * terminal. After the terminal changes, set the selection again before
    * you format, or clear it.
    *
+   * The selection must be on the screen being formatted.
+   *
    * Set NULL to clear the selection and format the whole screen again. When
    * no selection is set, ghostty_formatter_get() returns GHOSTTY_NO_VALUE.
    *
@@ -205,6 +213,9 @@ typedef enum GHOSTTY_ENUM_TYPED {
 
   /**
    * Terminal state to add to VT output. See GhosttyFormatterExtras.
+   *
+   * A formatter from ghostty_formatter_screen_new() only accepts
+   * GHOSTTY_FORMATTER_EXTRAS_SCREEN, and its default has no palette.
    *
    * Value type: GhosttyFormatterExtras. Default:
    * GHOSTTY_FORMATTER_EXTRAS_DEFAULT.
@@ -235,6 +246,33 @@ GHOSTTY_API GhosttyResult ghostty_formatter_terminal_new(
     const GhosttyAllocator* allocator,
     GhosttyFormatter* formatter,
     GhosttyTerminal terminal);
+
+/**
+ * Create a formatter for a given screen of a terminal, active or not.
+ *
+ * The alternate screen may not exist, such as before its first use or after
+ * a reset. The format functions return GHOSTTY_NO_VALUE while it doesn't.
+ *
+ * The terminal must outlive the formatter. The formatter stores a borrowed
+ * reference to the terminal and reads its current state on each format call.
+ *
+ * The new formatter starts with the default for every option, as listed on
+ * GhosttyFormatterOption. Change them with ghostty_formatter_set().
+ *
+ * @param allocator Pointer to allocator, or NULL to use the default allocator
+ * @param formatter Pointer to store the created formatter handle (NULL
+ *                  returns GHOSTTY_INVALID_VALUE)
+ * @param terminal The terminal to format (NULL returns GHOSTTY_INVALID_VALUE)
+ * @param screen The screen to format
+ * @return GHOSTTY_SUCCESS on success, or an error code on failure
+ *
+ * @ingroup formatter
+ */
+GHOSTTY_API GhosttyResult
+ghostty_formatter_screen_new(const GhosttyAllocator* allocator,
+                             GhosttyFormatter* formatter,
+                             GhosttyTerminal terminal,
+                             GhosttyTerminalScreen screen);
 
 /**
  * Set a formatter option.
@@ -314,7 +352,8 @@ GHOSTTY_API GhosttyResult ghostty_formatter_get(GhosttyFormatter formatter,
  * @param formatter The formatter handle (NULL returns GHOSTTY_INVALID_VALUE)
  * @param writer Destination writer whose write callback must not be NULL
  * @return GHOSTTY_SUCCESS on success, GHOSTTY_IO_ERROR if the writer rejects
- *         output, GHOSTTY_LIMIT_EXCEEDED if output accounting overflows, or
+ *         output, GHOSTTY_LIMIT_EXCEEDED if output accounting overflows,
+ *         GHOSTTY_NO_VALUE if the screen doesn't exist, or
  *         GHOSTTY_INVALID_VALUE if an argument is invalid
  *
  * @ingroup formatter
@@ -381,7 +420,8 @@ GHOSTTY_API GhosttyResult ghostty_formatter_format_buf(GhosttyFormatter formatte
  * @param out_len Pointer to receive the length of the output in bytes (NULL
  *                returns GHOSTTY_INVALID_VALUE)
  * @return GHOSTTY_SUCCESS on success, GHOSTTY_OUT_OF_MEMORY on allocation
- *         failure, GHOSTTY_INVALID_VALUE if an output pointer is NULL
+ *         failure, GHOSTTY_NO_VALUE if the screen doesn't exist,
+ *         GHOSTTY_INVALID_VALUE if an output pointer is NULL
  *
  * @ingroup formatter
  */

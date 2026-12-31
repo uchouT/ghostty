@@ -17,7 +17,39 @@ const FormatterWrapper = struct {
 
     const Kind = union(enum) {
         terminal: formatterpkg.TerminalFormatter,
+        screen: ScreenByKey,
     };
+
+    fn format(
+        self: *const FormatterWrapper,
+        writer: *std.Io.Writer,
+    ) (std.Io.Writer.Error || error{NoScreen})!void {
+        switch (self.kind) {
+            inline else => |*f| try f.format(writer),
+        }
+    }
+};
+
+/// A `ScreenFormatter` that looks up its screen on every format, because the
+/// terminal can free the alternate screen at any time.
+const ScreenByKey = struct {
+    terminal: *const ZigTerminal,
+    key: terminal_c.TerminalScreen,
+    opts: formatterpkg.Options,
+    content: formatterpkg.ScreenFormatter.Content,
+    extra: ZigScreenExtra,
+
+    fn format(
+        self: ScreenByKey,
+        writer: *std.Io.Writer,
+    ) (std.Io.Writer.Error || error{NoScreen})!void {
+        const screen = self.terminal.screens.get(self.key) orelse
+            return error.NoScreen;
+        var formatter: formatterpkg.ScreenFormatter = .init(screen, self.opts);
+        formatter.content = self.content;
+        formatter.extra = self.extra;
+        try formatter.format(writer);
+    }
 };
 
 /// C: GhosttyFormatter
@@ -28,6 +60,7 @@ pub const Format = formatterpkg.Format;
 
 const CSelection = selection_c.CSelection;
 const ZigExtra = formatterpkg.TerminalFormatter.Extra;
+const ZigScreenExtra = formatterpkg.ScreenFormatter.Extra;
 
 /// C: GhosttyFormatterExtras
 ///
@@ -65,7 +98,6 @@ pub const ExtraBit = enum(u5) {
     }
 
     comptime {
-        const ZigScreenExtra = formatterpkg.ScreenFormatter.Extra;
         const info = @typeInfo(ExtraBit).@"enum";
         if (@bitSizeOf(ZigExtra) != info.field_names.len)
             @compileError("ExtraBit must have one bit per TerminalFormatter.Extra boolean");
@@ -94,6 +126,19 @@ fn extrasToZig(extras: Extras) ?ZigExtra {
     if (extras & ~extras_valid != 0) return null;
     const Int = @typeInfo(ZigExtra).@"struct".backing_integer.?;
     return @bitCast(@as(Int, @intCast(extras)));
+}
+
+fn extrasFromZigScreen(extra: ZigScreenExtra) Extras {
+    var all: ZigExtra = .none;
+    all.screen = extra;
+    return extrasFromZig(all);
+}
+
+/// Returns null if `extras` has a bit that isn't a screen extra.
+fn extrasToZigScreen(extras: Extras) ?ZigScreenExtra {
+    const all = extrasToZig(extras) orelse return null;
+    if (extrasFromZigScreen(all.screen) != extras) return null;
+    return all.screen;
 }
 
 /// The value each option starts with, and the value a NULL `set` puts back.
@@ -176,6 +221,40 @@ fn terminal_new_(
     return ptr;
 }
 
+pub fn screen_new(
+    alloc_: ?*const CAllocator,
+    result_: ?*Formatter,
+    terminal_: terminal_c.Terminal,
+    screen_: lib.CEnum(terminal_c.TerminalScreen),
+) callconv(lib.calling_conv) Result {
+    if (comptime !lib.feature(.formatter)) {
+        if (result_) |o| o.* = null;
+        return .unsupported;
+    }
+    const result = result_ orelse return .invalid_value;
+    result.* = null;
+
+    const t: *ZigTerminal = (terminal_ orelse return .invalid_value).terminal;
+    const key = lib.enumFromC(terminal_c.TerminalScreen, screen_) orelse
+        return .invalid_value;
+
+    const alloc = lib.alloc.default(alloc_);
+    const ptr = alloc.create(FormatterWrapper) catch return .out_of_memory;
+    ptr.* = .{
+        .kind = .{ .screen = .{
+            .terminal = t,
+            .key = key,
+            .opts = defaults.opts,
+            .content = .{ .selection = null },
+            .extra = defaults.extra.screen,
+        } },
+        .alloc = alloc,
+    };
+
+    result.* = ptr;
+    return .success;
+}
+
 pub fn set(
     formatter_: Formatter,
     option: Option,
@@ -187,18 +266,20 @@ pub fn set(
         .invalid => .invalid_value,
         inline else => |comptime_option| {
             const wrapper = formatter_ orelse return .invalid_value;
-            return setTyped(
-                terminalFormatter(wrapper),
-                comptime_option,
-                @ptrCast(@alignCast(value)),
-            );
+            return switch (wrapper.kind) {
+                inline else => |*f| setTyped(
+                    f,
+                    comptime_option,
+                    @ptrCast(@alignCast(value)),
+                ),
+            };
         },
     };
 }
 
 /// Set one option. A null value puts it back to its default.
 fn setTyped(
-    f: *formatterpkg.TerminalFormatter,
+    f: anytype,
     comptime option: Option,
     value: ?*const option.InType(),
 ) Result {
@@ -216,10 +297,17 @@ fn setTyped(
             else
                 null,
         },
-        .extras => f.extra = if (value) |v|
-            extrasToZig(v.*) orelse return .invalid_value
-        else
-            defaults.extra,
+        .extras => switch (@TypeOf(f.extra)) {
+            ZigExtra => f.extra = if (value) |v|
+                extrasToZig(v.*) orelse return .invalid_value
+            else
+                defaults.extra,
+            ZigScreenExtra => f.extra = if (value) |v|
+                extrasToZigScreen(v.*) orelse return .invalid_value
+            else
+                defaults.extra.screen,
+            else => comptime unreachable,
+        },
         _ => comptime unreachable,
     }
 
@@ -238,17 +326,19 @@ pub fn get(
         inline else => |comptime_option| {
             const wrapper = formatter_ orelse return .invalid_value;
             const out_ptr = out orelse return .invalid_value;
-            return getTyped(
-                terminalFormatter(wrapper),
-                comptime_option,
-                @ptrCast(@alignCast(out_ptr)),
-            );
+            return switch (wrapper.kind) {
+                inline else => |*f| getTyped(
+                    f,
+                    comptime_option,
+                    @ptrCast(@alignCast(out_ptr)),
+                ),
+            };
         },
     };
 }
 
 fn getTyped(
-    f: *const formatterpkg.TerminalFormatter,
+    f: anytype,
     comptime option: Option,
     out: *option.InType(),
 ) Result {
@@ -261,17 +351,15 @@ fn getTyped(
             .none => return .no_value,
             .selection => |sel| sel orelse return .no_value,
         }),
-        .extras => out.* = extrasFromZig(f.extra),
+        .extras => out.* = switch (@TypeOf(f.extra)) {
+            ZigExtra => extrasFromZig(f.extra),
+            ZigScreenExtra => extrasFromZigScreen(f.extra),
+            else => comptime unreachable,
+        },
         _ => comptime unreachable,
     }
 
     return .success;
-}
-
-fn terminalFormatter(wrapper: *FormatterWrapper) *formatterpkg.TerminalFormatter {
-    return switch (wrapper.kind) {
-        .terminal => |*t| t,
-    };
 }
 
 /// Format directly to a synchronous C writer callback.
@@ -289,9 +377,10 @@ pub fn format(
     var buffer: [io_c.WriterAdapter.recommended_buffer_len]u8 = undefined;
     var adapter: io_c.WriterAdapter = .initBuffered(writer, &buffer);
     format_: {
-        switch (wrapper.kind) {
-            .terminal => |*t| t.format(adapter.writer()) catch break :format_,
-        }
+        wrapper.format(adapter.writer()) catch |err| switch (err) {
+            error.WriteFailed => break :format_,
+            error.NoScreen => return .no_value,
+        };
         adapter.writer().flush() catch break :format_;
         return .success;
     }
@@ -316,18 +405,17 @@ pub fn format_buf(
     else
         &.{});
 
-    switch (wrapper.kind) {
-        .terminal => |*t| t.format(&writer) catch |err| switch (err) {
-            error.WriteFailed => {
-                // On write failed we always report how much
-                // space we actually needed.
-                var discarding: std.Io.Writer.Discarding = .init(&.{});
-                t.format(&discarding.writer) catch unreachable;
-                out_written.* = @intCast(discarding.count);
-                return .out_of_space;
-            },
+    wrapper.format(&writer) catch |err| switch (err) {
+        error.WriteFailed => {
+            // On write failed we always report how much
+            // space we actually needed.
+            var discarding: std.Io.Writer.Discarding = .init(&.{});
+            wrapper.format(&discarding.writer) catch unreachable;
+            out_written.* = @intCast(discarding.count);
+            return .out_of_space;
         },
-    }
+        error.NoScreen => return .no_value,
+    };
 
     out_written.* = writer.end;
     return .success;
@@ -348,9 +436,10 @@ pub fn format_alloc(
     var aw: std.Io.Writer.Allocating = .init(alloc);
     defer aw.deinit();
 
-    switch (wrapper.kind) {
-        .terminal => |*t| t.format(&aw.writer) catch return .out_of_memory,
-    }
+    wrapper.format(&aw.writer) catch |err| return switch (err) {
+        error.WriteFailed => .out_of_memory,
+        error.NoScreen => .no_value,
+    };
 
     const buf = aw.toOwnedSlice() catch return .out_of_memory;
     // Empty Zig slices may contain sentinel pointers that foreign runtimes

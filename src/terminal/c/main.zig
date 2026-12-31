@@ -84,6 +84,7 @@ pub const focus_encode = focus.encode;
 pub const mode_report_encode = modes.report_encode;
 
 pub const formatter_terminal_new = formatter.terminal_new;
+pub const formatter_screen_new = formatter.screen_new;
 pub const formatter_set = formatter.set;
 pub const formatter_get = formatter.get;
 pub const formatter_format = formatter.format;
