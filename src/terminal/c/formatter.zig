@@ -1098,3 +1098,65 @@ test "set and get reject unknown and invalid options" {
     try testing.expectEqual(Result.unsupported, set(null, unknown, &yes));
     try testing.expectEqual(Result.unsupported, get(null, unknown, null));
 }
+
+test "screen_new formats an inactive screen" {
+    var t: terminal_c.Terminal = null;
+    try testing.expectEqual(Result.success, terminal_c.new(
+        &lib.alloc.test_allocator,
+        &t,
+        10,
+        2,
+    ));
+    defer terminal_c.free(t);
+
+    // The first line is in the scrollback.
+    const input = "1\r\n2\r\n3\x1b[?1049halt";
+    terminal_c.vt_write(t, input, input.len);
+
+    var f: Formatter = null;
+    try testing.expectEqual(Result.success, screen_new(
+        &lib.alloc.test_allocator,
+        &f,
+        t,
+        .primary,
+    ));
+    defer free(f);
+
+    var buf: [64]u8 = undefined;
+    var written: usize = 0;
+    try testing.expectEqual(Result.success, format_buf(f, &buf, buf.len, &written));
+    try testing.expectEqualStrings("1\n2\n3", buf[0..written]);
+}
+
+test "screen_new no_value while the screen doesn't exist" {
+    var t: terminal_c.Terminal = null;
+    try testing.expectEqual(Result.success, terminal_c.new(
+        &lib.alloc.test_allocator,
+        &t,
+        10,
+        2,
+    ));
+    defer terminal_c.free(t);
+
+    var f: Formatter = null;
+    try testing.expectEqual(Result.success, screen_new(
+        &lib.alloc.test_allocator,
+        &f,
+        t,
+        .alternate,
+    ));
+    defer free(f);
+
+    var buf: [64]u8 = undefined;
+    var written: usize = 0;
+    try testing.expectEqual(Result.no_value, format_buf(f, &buf, buf.len, &written));
+
+    const input = "\x1b[?1049halt";
+    terminal_c.vt_write(t, input, input.len);
+    try testing.expectEqual(Result.success, format_buf(f, &buf, buf.len, &written));
+    try testing.expectEqualStrings("alt", buf[0..written]);
+
+    // A full reset frees the alternate screen.
+    terminal_c.vt_write(t, "\x1bc", 2);
+    try testing.expectEqual(Result.no_value, format_buf(f, &buf, buf.len, &written));
+}
